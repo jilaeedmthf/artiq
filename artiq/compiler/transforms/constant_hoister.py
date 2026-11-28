@@ -4,6 +4,8 @@ it moves any invariant loads to the earliest point where
 they may be executed.
 """
 
+from collections import deque
+
 from .. import types, ir
 
 class ConstantHoister:
@@ -13,10 +15,16 @@ class ConstantHoister:
 
     def process_function(self, func):
         entry = func.entry()
-        worklist = set(func.instructions())
+        # The worklist is processed in program order, not in the order of a set of
+        # instructions (which hash by identity, so that order follows memory addresses
+        # and the hoisted loads' order in the entry block would vary from run to run).
+        order = {insn: index for index, insn in enumerate(func.instructions())}
+        worklist = deque(order)
+        queued = set(order)
         moved = set()
         while len(worklist) > 0:
-            insn = worklist.pop()
+            insn = worklist.popleft()
+            queued.remove(insn)
 
             if (isinstance(insn, ir.GetAttr) and insn not in moved and
                     types.is_instance(insn.object().type) and
@@ -39,5 +47,7 @@ class ConstantHoister:
                 entry.instructions.insert(index_in_entry, insn)
                 moved.add(insn)
 
-                for use in insn.uses:
-                    worklist.add(use)
+                for use in sorted(insn.uses, key=lambda use: order.get(use, len(order))):
+                    if use not in queued:
+                        worklist.append(use)
+                        queued.add(use)
