@@ -299,9 +299,13 @@ class _ValueInfo:
 
 class ASTSynthesizer:
     def __init__(self, embedding_map, value_map, quote_function=None, expanded_from=None):
-        self.source = ""
+        # The source is kept as a list of fragments and their total length, and
+        # joined once in finalize(): appending to one string copies the whole text
+        # at each step, which makes embedding a large table quadratic in its size.
+        self.source_fragments = []
+        self.source_length = 0
         self.source_last_new_line = 0
-        self.source_buffer = source.Buffer(self.source, "<synthesized>")
+        self.source_buffer = source.Buffer("", "<synthesized>")
         self.embedding_map = embedding_map
         self.value_map = value_map
         self.quote_function = quote_function
@@ -309,22 +313,28 @@ class ASTSynthesizer:
         self.diagnostics = []
 
     def finalize(self):
-        self.source_buffer.source = self.source
+        text = "".join(self.source_fragments)
+        self.source_fragments = [text]
+        self.source_buffer.source = text
         return self.source_buffer
 
+    def _append_source(self, fragment):
+        self.source_fragments.append(fragment)
+        self.source_length += len(fragment)
+
     def _add(self, fragment):
-        range_from   = len(self.source)
-        self.source += fragment
-        range_to     = len(self.source)
+        range_from   = self.source_length
+        self._append_source(fragment)
+        range_to     = self.source_length
         return source.Range(self.source_buffer, range_from, range_to,
                             expanded_from=self.expanded_from)
 
     def _add_iterable(self, fragment):
         # Since DILocation points on the beginning of the piece of source
         # we don't care if the fragment's end will overflow LLVM's limit.
-        if len(self.source) - self.source_last_new_line >= 2**16:
+        if self.source_length - self.source_last_new_line >= 2**16:
             fragment = "\\\n" + fragment
-            self.source_last_new_line = len(self.source) + 2
+            self.source_last_new_line = self.source_length + 2
         return self._add(fragment)
 
     def fast_quote_list(self, value):
@@ -363,8 +373,8 @@ class ASTSynthesizer:
             else:
                 assert False
             text = [repr(elt) for elt in value]
-            start = len(self.source)
-            self.source += ", ".join(text)
+            start = self.source_length
+            self._append_source(", ".join(text))
             if is_int:
                 for i, (v, t) in enumerate(zip(value, text)):
                     l = len(t)
